@@ -1,0 +1,102 @@
+name: Package StockSignalMonitor (no release)
+
+on:
+  push:
+    branches: [dot/build-2.6.0-test]
+    paths:
+      - .github/workflows/package-only-2.6.0-test.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release version
+        shell: pwsh
+        run: |
+          $version = (Get-Content .github/release-version).Trim()
+          "VERSION=$version" >> $env:GITHUB_ENV
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Validate requested version
+        shell: pwsh
+        run: |
+          $match = Select-String -Path signal_monitor_gui.py -Pattern '^APP_VERSION = "([^"]+)"$'
+          $sourceVersion = $match.Matches.Groups[1].Value
+          if ($env:VERSION -ne $sourceVersion) {
+            throw "Requested version does not match the source version $sourceVersion."
+          }
+      - name: Install dependencies
+        run: ./setup.ps1
+      - name: Run Windows tests
+        run: ./.venv/Scripts/python.exe -m unittest discover -s tests -v
+      - name: Build Windows application
+        run: ./build.ps1
+      - name: Package Windows application
+        shell: pwsh
+        run: Compress-Archive -Path build-output/StockSignalMonitor -DestinationPath "StockSignalMonitor-$env:VERSION-Windows.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: StockSignalMonitor-*-Windows.zip
+          if-no-files-found: error
+
+  build-macos:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve release version
+        run: |
+          VERSION="$(tr -d '[:space:]' < .github/release-version)"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          echo "MACOS_BUNDLE_VERSION=${VERSION%%-*}" >> "$GITHUB_ENV"
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Validate requested version
+        run: |
+          SOURCE_VERSION="$(awk '/MARKETING_VERSION:/ {print $2; exit}' apple/project.yml)"
+          test "$MACOS_BUNDLE_VERSION" = "$SOURCE_VERSION"
+      - name: Generate Xcode project
+        run: ./apple/scripts/bootstrap.sh
+      - name: Run Swift tests
+        run: swift test --package-path apple
+      - name: Build universal macOS application
+        run: |
+          xcodebuild \
+            -project apple/StockSignalMonitorApple.xcodeproj \
+            -scheme StockSignalMonitorMac \
+            -configuration Release \
+            -destination "generic/platform=macOS" \
+            -derivedDataPath apple/.releaseDerivedData \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+      - name: Apply ad-hoc signature and package
+        run: |
+          APP="apple/.releaseDerivedData/Build/Products/Release/StockSignalMonitorMac.app"
+          codesign --force --deep --options runtime \
+            --entitlements apple/macOS/Resources/StockSignalMonitorMac.entitlements \
+            --sign - "$APP"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "StockSignalMonitor-$VERSION-macOS-universal.zip"
+      - name: Validate macOS package
+        run: |
+          APP="apple/.releaseDerivedData/Build/Products/Release/StockSignalMonitorMac.app"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign -d --entitlements :- "$APP" 2>&1 | grep -q "com.apple.security.network.client"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$MACOS_BUNDLE_VERSION"
+          file "$APP/Contents/MacOS/StockSignalMonitorMac" | grep -q "x86_64"
+          file "$APP/Contents/MacOS/StockSignalMonitorMac" | grep -q "arm64"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: StockSignalMonitor-*-macOS-universal.zip
+          if-no-files-found: error
+
