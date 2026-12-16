@@ -70,7 +70,7 @@ jobs:
       - name: Validate requested version
         run: |
           SOURCE_VERSION="$(awk '/MARKETING_VERSION:/ {print $2; exit}' apple/project.yml)"
-          test "$VERSION" = "$SOURCE_VERSION"
+          test "${VERSION%%-*}" = "$SOURCE_VERSION"
       - name: Generate Xcode project
         run: ./apple/scripts/bootstrap.sh
       - name: Run Swift tests
@@ -99,7 +99,7 @@ jobs:
           APP="apple/.releaseDerivedData/Build/Products/Release/StockSignalMonitorMac.app"
           codesign --verify --deep --strict --verbose=2 "$APP"
           codesign -d --entitlements :- "$APP" 2>&1 | grep -q "com.apple.security.network.client"
-          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "$VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist")" = "${VERSION%%-*}"
           file "$APP/Contents/MacOS/StockSignalMonitorMac" | grep -q "x86_64"
           file "$APP/Contents/MacOS/StockSignalMonitorMac" | grep -q "arm64"
       - uses: actions/upload-artifact@v4
@@ -127,8 +127,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          RELEASE_FLAGS=()
+          if [[ "$VERSION" == *-* ]]; then RELEASE_FLAGS+=(--prerelease); fi
           gh release create "v$VERSION" release-assets/*.zip \
             --target "$GITHUB_SHA" \
             --title "Stock Signal Monitor v$VERSION" \
+            "${RELEASE_FLAGS[@]}" \
             --generate-notes \
             --notes "Windows 与 macOS 同步发布。macOS 包为通用架构并采用临时签名，尚未经过 Apple Developer ID 公证；首次打开时可能需要在系统设置的隐私与安全性页面确认。"
